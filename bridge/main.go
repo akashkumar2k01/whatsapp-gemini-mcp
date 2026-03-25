@@ -921,22 +921,42 @@ func main() {
 	// Connect to WhatsApp
 	if client.Store.ID == nil {
 		// No ID stored, this is a new client, need to pair with phone
-		qrChan, _ := client.GetQRChannel(context.Background())
+		// Retry the entire connect+QR flow up to 5 times because WhatsApp
+		// may drop the websocket asynchronously after Connect() returns.
+		var qrChan <-chan whatsmeow.QRChannelItem
+		maxAttempts := 5
+		for attempt := 1; attempt <= maxAttempts; attempt++ {
+			qrChan, _ = client.GetQRChannel(context.Background())
+			err = client.Connect()
+			if err != nil {
+				logger.Warnf("Connection attempt %d/%d failed: %v", attempt, maxAttempts, err)
+				if attempt < maxAttempts {
+					time.Sleep(time.Duration(attempt*3) * time.Second)
+				}
+				continue
+			}
 
-		// Retry connection up to 3 times to handle transient websocket errors
-		var connectErr error
-		for attempt := 1; attempt <= 3; attempt++ {
-			connectErr = client.Connect()
-			if connectErr == nil {
+			// Wait a moment to see if the websocket survives (it may drop async)
+			time.Sleep(3 * time.Second)
+
+			if client.IsConnected() {
+				logger.Infof("Connection stable on attempt %d/%d", attempt, maxAttempts)
 				break
 			}
-			logger.Warnf("Connection attempt %d/3 failed: %v", attempt, connectErr)
-			if attempt < 3 {
-				time.Sleep(time.Duration(attempt*2) * time.Second)
+
+			logger.Warnf("Connection dropped after connect (attempt %d/%d), retrying...", attempt, maxAttempts)
+			client.Disconnect()
+			if attempt < maxAttempts {
+				waitTime := time.Duration(attempt*3) * time.Second
+				logger.Infof("Waiting %v before retry...", waitTime)
+				time.Sleep(waitTime)
 			}
 		}
-		if connectErr != nil {
-			logger.Errorf("Failed to connect after 3 attempts: %v", connectErr)
+
+		if !client.IsConnected() {
+			logger.Errorf("Failed to establish stable connection after %d attempts", maxAttempts)
+			fmt.Fprintln(os.Stderr, "\n[WhatsApp MCP] ✗ Could not connect to WhatsApp servers.")
+			fmt.Fprintln(os.Stderr, "[WhatsApp MCP]   Check your internet connection and try again.")
 			return
 		}
 
