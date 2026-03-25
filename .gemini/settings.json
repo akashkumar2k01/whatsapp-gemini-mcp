@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "whatsapp": {
+      "command": "uv",
+      "args": [
+        "--directory",
+        "/Users/ak/Documents/Gemini/MCP/whatsapp-gemini-mcp/mcp-server",
+        "run",
+        "main.py"
+      ],
+      "timeout": 30000,
+      "trust": true,
+      "env": {
+        "LOG_LEVEL": "INFO",
+        "BRIDGE_HOST": "localhost",
+        "BRIDGE_PORT": "8080"
+      }
+    }
+  }
+}
