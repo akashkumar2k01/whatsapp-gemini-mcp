@@ -5,18 +5,28 @@ Connects Gemini CLI to WhatsApp via a local Go bridge (whatsmeow) + Python MCP s
 ## Quick Start
 
 ```bash
-# Step 1: Start the Go bridge (keep this running in a terminal)
-cd bridge && go run main.go
-# → On first run, a QR code PNG opens automatically. Scan it with WhatsApp.
+# One-time setup (builds bridge, installs deps, configures Gemini CLI)
+./setup.sh
 
-# Step 2: Register with Gemini CLI
-gemini mcp add --config .gemini/settings.json
+# Start the bridge (keep running in a terminal)
+./start.sh
+# → First run: QR code PNG opens automatically. Scan with WhatsApp.
+
+# Open Gemini CLI and chat!
+gemini
 ```
+
+## Data Directory
+
+All data lives in `~/.whatsapp-gemini-mcp/`:
+- `whatsapp.db` — WhatsApp session data
+- `messages.db` — Local message store
+- `whatsapp_qr.png` — QR code (only during auth)
+- `media/` — Downloaded media files
 
 ## QR Code Authentication
 
-This MCP is used with Gemini CLI which captures stdout.
-The QR code is automatically saved as `bridge/store/whatsapp_qr.png`
+The QR code is automatically saved as `~/.whatsapp-gemini-mcp/whatsapp_qr.png`
 and opened with your default image viewer.
 Scan it via WhatsApp → Settings → Linked Devices → Link a Device.
 
@@ -52,4 +62,4 @@ Scan it via WhatsApp → Settings → Linked Devices → Link a Device.
 ## Security
 - Never log message content — log metadata only (JID, timestamp, message_id)
 - Set `"trust": false` in .gemini/settings.json for manual tool approval
-- SQLite files in store/ contain full message history — exclude from git
+- Data in `~/.whatsapp-gemini-mcp/` contains your full message history — never share

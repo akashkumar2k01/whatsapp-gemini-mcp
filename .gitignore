@@ -6,6 +6,8 @@ bridge/store/
 whatsapp_qr.png
 *.db-shm
 *.db-wal
+# Go binary
+bridge/whatsapp-bridge
 # Python
 __pycache__/
 .venv/

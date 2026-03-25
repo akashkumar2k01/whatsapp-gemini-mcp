@@ -33,6 +33,21 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// getDataDir returns the absolute path to ~/.whatsapp-gemini-mcp/ and creates it if needed.
+func getDataDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[WhatsApp MCP] FATAL: cannot determine home directory: %v\n", err)
+		os.Exit(1)
+	}
+	dir := filepath.Join(home, ".whatsapp-gemini-mcp")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		fmt.Fprintf(os.Stderr, "[WhatsApp MCP] FATAL: cannot create data directory %s: %v\n", dir, err)
+		os.Exit(1)
+	}
+	return dir
+}
+
 // openFileInOS opens a file using the OS default application cross-platform
 func openFileInOS(path string) {
 	var cmd *exec.Cmd
@@ -67,13 +82,11 @@ type MessageStore struct {
 
 // Initialize message store
 func NewMessageStore() (*MessageStore, error) {
-	// Create directory for database if it doesn't exist
-	if err := os.MkdirAll("store", 0755); err != nil {
-		return nil, fmt.Errorf("failed to create store directory: %v", err)
-	}
+	dataDir := getDataDir()
 
 	// Open SQLite database for messages
-	db, err := sql.Open("sqlite3", "file:store/messages.db?_foreign_keys=on")
+	dbPath := filepath.Join(dataDir, "messages.db")
+	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_foreign_keys=on")
 	if err == nil {
 		// Enable WAL mode for better concurrent access performance
 		db.Exec("PRAGMA journal_mode=WAL;")
@@ -588,7 +601,8 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 	var err error
 
 	// First, check if we already have this file
-	chatDir := fmt.Sprintf("store/%s", strings.ReplaceAll(chatJID, ":", "_"))
+	dataDir := getDataDir()
+	chatDir := filepath.Join(dataDir, "media", strings.ReplaceAll(chatJID, ":", "_"))
 	localPath := ""
 
 	// Get media info from the database
@@ -829,27 +843,25 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 }
 
 func main() {
+	dataDir := getDataDir()
+
 	// Set up logger
 	logger := waLog.Stdout("Client", "INFO", true)
 	logger.Infof("Starting WhatsApp client...")
+	logger.Infof("Data directory: %s", dataDir)
 
 	// Create database connection for storing session data
 	dbLog := waLog.Stdout("Database", "INFO", true)
 
-	// Create directory for database if it doesn't exist
-	if err := os.MkdirAll("store", 0755); err != nil {
-		logger.Errorf("Failed to create store directory: %v", err)
-		return
-	}
-
-	container, err := sqlstore.New("sqlite3", "file:store/whatsapp.db?_foreign_keys=on", dbLog)
+	sessionDBPath := filepath.Join(dataDir, "whatsapp.db")
+	container, err := sqlstore.New("sqlite3", "file:"+sessionDBPath+"?_foreign_keys=on", dbLog)
 	if err != nil {
 		logger.Errorf("Failed to connect to database: %v", err)
 		return
 	}
 
 	// Enable WAL mode on session DB too
-	if sessionDB, err := sql.Open("sqlite3", "file:store/whatsapp.db"); err == nil {
+	if sessionDB, err := sql.Open("sqlite3", "file:"+sessionDBPath); err == nil {
 		sessionDB.Exec("PRAGMA journal_mode=WAL;")
 		sessionDB.Close()
 	}
@@ -897,14 +909,9 @@ func main() {
 			logger.Infof("Connected to WhatsApp")
 
 		case *events.LoggedOut:
-			fmt.Fprintln(os.Stderr, "[WhatsApp MCP] Device logged out. Regenerating QR code...")
-			// Clear stored device so re-auth flow triggers on next restart
-			qrPath := filepath.Join("store", "whatsapp_qr.png")
-			qrRegen := fmt.Sprintf("store/whatsapp_qr_reauth_%d.png", time.Now().Unix())
-			_ = qrRegen
+			fmt.Fprintln(os.Stderr, "[WhatsApp MCP] Device logged out.")
 			fmt.Fprintln(os.Stderr, "[WhatsApp MCP] Please restart the bridge to re-authenticate.")
-			fmt.Fprintf(os.Stderr, "[WhatsApp MCP] Run: rm store/whatsapp.db && go run main.go\n")
-			_ = qrPath
+			fmt.Fprintf(os.Stderr, "[WhatsApp MCP] Run: rm %s && ./start.sh\n", filepath.Join(dataDir, "whatsapp.db"))
 		}
 	})
 
@@ -915,9 +922,21 @@ func main() {
 	if client.Store.ID == nil {
 		// No ID stored, this is a new client, need to pair with phone
 		qrChan, _ := client.GetQRChannel(context.Background())
-		err = client.Connect()
-		if err != nil {
-			logger.Errorf("Failed to connect: %v", err)
+
+		// Retry connection up to 3 times to handle transient websocket errors
+		var connectErr error
+		for attempt := 1; attempt <= 3; attempt++ {
+			connectErr = client.Connect()
+			if connectErr == nil {
+				break
+			}
+			logger.Warnf("Connection attempt %d/3 failed: %v", attempt, connectErr)
+			if attempt < 3 {
+				time.Sleep(time.Duration(attempt*2) * time.Second)
+			}
+		}
+		if connectErr != nil {
+			logger.Errorf("Failed to connect after 3 attempts: %v", connectErr)
 			return
 		}
 
@@ -925,21 +944,20 @@ func main() {
 		for evt := range qrChan {
 			if evt.Event == "code" {
 				// Save QR as PNG so it works with Gemini CLI (stdout is captured)
-				qrPath := filepath.Join("store", "whatsapp_qr.png")
+				qrPath := filepath.Join(dataDir, "whatsapp_qr.png")
 				if err := qrcode.WriteFile(evt.Code, qrcode.Medium, 512, qrPath); err != nil {
 					// Fallback to terminal if PNG generation fails
 					fmt.Fprintln(os.Stderr, "\nScan this QR code with your WhatsApp app:")
 					qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stderr)
 				} else {
-					absQRPath, _ := filepath.Abs(qrPath)
-					fmt.Fprintf(os.Stderr, "\n[WhatsApp MCP] QR code saved to: %s\n", absQRPath)
+					fmt.Fprintf(os.Stderr, "\n[WhatsApp MCP] QR code saved to: %s\n", qrPath)
 					fmt.Fprintf(os.Stderr, "[WhatsApp MCP] Opening QR code image automatically...\n")
 					fmt.Fprintf(os.Stderr, "[WhatsApp MCP] Scan it with WhatsApp > Settings > Linked Devices\n")
-					openFileInOS(absQRPath)
+					openFileInOS(qrPath)
 				}
 			} else if evt.Event == "success" {
 				// Clean up QR file after successful scan
-				os.Remove(filepath.Join("store", "whatsapp_qr.png"))
+				os.Remove(filepath.Join(dataDir, "whatsapp_qr.png"))
 				fmt.Fprintln(os.Stderr, "\n[WhatsApp MCP] ✓ WhatsApp authenticated successfully!")
 				connected <- true
 				break
@@ -955,10 +973,20 @@ func main() {
 			return
 		}
 	} else {
-		// Already logged in, just connect
-		err = client.Connect()
-		if err != nil {
-			logger.Errorf("Failed to connect: %v", err)
+		// Already logged in, just connect with retry
+		var connectErr error
+		for attempt := 1; attempt <= 3; attempt++ {
+			connectErr = client.Connect()
+			if connectErr == nil {
+				break
+			}
+			logger.Warnf("Connection attempt %d/3 failed: %v", attempt, connectErr)
+			if attempt < 3 {
+				time.Sleep(time.Duration(attempt*2) * time.Second)
+			}
+		}
+		if connectErr != nil {
+			logger.Errorf("Failed to connect after 3 attempts: %v", connectErr)
 			return
 		}
 		connected <- true

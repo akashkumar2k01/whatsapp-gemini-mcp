@@ -52,61 +52,44 @@ A **Model Context Protocol (MCP)** server that bridges your personal WhatsApp ac
 | **Go** ≥ 1.21 | [golang.org/dl](https://golang.org/dl/) |
 | **Python** ≥ 3.11 | [python.org](https://www.python.org/downloads/) |
 | **uv** (Python pkg manager) | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
-| **Gemini CLI** | `npm install -g @anthropic-ai/claude-code` or via [Google docs](https://github.com/google-gemini/gemini-cli) |
+| **Gemini CLI** | [github.com/google-gemini/gemini-cli](https://github.com/google-gemini/gemini-cli) |
 | FFmpeg *(optional)* | Only needed to auto-convert audio to voice notes |
 
-### 3 Steps — That's It
+### 2 Steps — That's It
 
-**Step 1 → Start the WhatsApp bridge**
+**Step 1 → Clone & setup**
 
 ```bash
-cd bridge
-go run main.go
+git clone https://github.com/akashkumar2k01/whatsapp-gemini-mcp.git
+cd whatsapp-gemini-mcp
+./setup.sh
+```
+
+> This builds the Go bridge, installs Python dependencies, and auto-generates your Gemini CLI config. **No manual path editing needed.**
+
+**Step 2 → Start the bridge**
+
+```bash
+./start.sh
 ```
 
 > 📱 **First run only:** A QR code image opens automatically — scan it with **WhatsApp → Settings → Linked Devices → Link a Device**. After pairing, sessions persist for ~20 days.
 
-**Step 2 → Install Python dependencies**
-
-```bash
-cd mcp-server
-uv sync
-```
-
-**Step 3 → Connect to Gemini CLI**
-
-```bash
-gemini mcp add whatsapp -- uv --directory ./mcp-server run main.py
-```
-
 **Done.** Open Gemini CLI and start chatting with your WhatsApp data. 🎉
 
-<details>
-<summary>📋 Alternative: Manual JSON config</summary>
-
-Create `.gemini/settings.json` in the repo root:
-
-```json
-{
-  "mcpServers": {
-    "whatsapp": {
-      "command": "uv",
-      "args": [
-        "--directory",
-        "/absolute/path/to/mcp-server",
-        "run",
-        "main.py"
-      ],
-      "timeout": 30000,
-      "env": {
-        "LOG_LEVEL": "INFO",
-        "BRIDGE_HOST": "localhost",
-        "BRIDGE_PORT": "8080"
-      }
-    }
-  }
-}
+```bash
+gemini
 ```
+
+<details>
+<summary>📋 What setup.sh does</summary>
+
+1. ✅ Checks prerequisites (Go, Python, uv)
+2. 📁 Creates `~/.whatsapp-gemini-mcp/` data directory
+3. 🔨 Builds the Go bridge binary
+4. 📦 Installs Python dependencies via `uv sync`
+5. ⚙️ Auto-generates `~/.gemini/settings.json` with WhatsApp MCP config
+6. 🔄 Migrates existing session data if you were using an older version
 
 </details>
 
@@ -120,10 +103,25 @@ Create `.gemini/settings.json` in the repo root:
 
 ```bash
 go env -w CGO_ENABLED=1
-go run main.go
+./setup.sh
 ```
 
 </details>
+
+---
+
+## 📂 Where Data Lives
+
+All WhatsApp data is stored in **`~/.whatsapp-gemini-mcp/`** — independent of where you cloned the repo:
+
+| File | Purpose |
+|------|---------|
+| `whatsapp.db` | WhatsApp session & authentication |
+| `messages.db` | All your messages (SQLite with WAL mode) |
+| `whatsapp_qr.png` | QR code image (only during auth) |
+| `media/` | Downloaded media files |
+
+> This means you can clone the repo anywhere, `cd` into any directory, and everything just works. No "wrong directory" bugs.
 
 ---
 
@@ -177,7 +175,7 @@ go run main.go
 |-----------|------|
 | **Go Bridge** (`bridge/`) | Connects to WhatsApp via multi-device API, handles QR auth, stores messages in SQLite, serves REST API on `:8080` |
 | **Python MCP Server** (`mcp-server/`) | Implements MCP protocol over stdio, translates tool calls to bridge REST calls |
-| **SQLite Store** (`bridge/store/`) | Local database for messages, chats, and session data — never leaves your machine |
+| **SQLite Store** (`~/.whatsapp-gemini-mcp/`) | Local database for messages, chats, and session data — never leaves your machine |
 
 ### Data Flow
 
@@ -214,11 +212,12 @@ Use the download_media tool with message_id and chat_jid
 
 | Issue | Fix |
 |-------|-----|
-| **Bridge not reachable** | Run `check_bridge_health` tool, ensure `go run main.go` is running |
-| **QR code not showing** | QR is saved as `store/whatsapp_qr.png` and auto-opened; check the file manually |
+| **Bridge not reachable** | Run `check_bridge_health` tool, ensure `./start.sh` is running |
+| **QR code not showing** | QR is saved as `~/.whatsapp-gemini-mcp/whatsapp_qr.png` and auto-opened; check the file manually |
+| **WebSocket error on first run** | The bridge retries 3 times automatically. Check your internet connection |
 | **Device limit reached** | Remove a device in WhatsApp → Settings → Linked Devices |
 | **Messages not loading** | Initial history sync can take a few minutes for large accounts |
-| **Out of sync** | Delete `store/messages.db` and `store/whatsapp.db`, restart bridge |
+| **Out of sync** | Delete `~/.whatsapp-gemini-mcp/messages.db` and `~/.whatsapp-gemini-mcp/whatsapp.db`, restart bridge |
 | **Permission errors with uv** | Run `which uv` and use the full path in config |
 | **Audio conversion fails** | Install FFmpeg: `brew install ffmpeg` (macOS) or `apt install ffmpeg` (Linux) |
 
@@ -229,9 +228,7 @@ Use the download_media tool with message_id and chat_jid
 - **All data stays local** — messages are stored in SQLite on your machine
 - **No cloud sync** — the bridge connects directly to WhatsApp's API
 - **You control access** — set `"trust": false` in settings to approve each tool call
-- **Sensitive files** — `store/` directory contains your full message history; it's git-ignored by default
-
-> ⚠️ **Prompt injection:** As with any MCP server, be aware of [the lethal trifecta](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/) — malicious message content could potentially influence AI behavior.
+- **Sensitive files** — `~/.whatsapp-gemini-mcp/` directory contains your full message history; it's stored in your home directory and excluded from git
 
 ---
 

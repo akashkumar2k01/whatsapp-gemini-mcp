@@ -345,8 +345,7 @@ def get_qr_status() -> Dict[str, Any]:
     """
     import os as _os
     qr_paths = [
-        _os.path.join(_os.path.dirname(__file__), "..", "bridge", "store", "whatsapp_qr.png"),
-        _os.path.join(_os.path.expanduser("~"), "whatsapp_qr.png"),
+        _os.path.join(_os.path.expanduser("~"), ".whatsapp-gemini-mcp", "whatsapp_qr.png"),
     ]
     for qr_path in qr_paths:
         abs_path = _os.path.abspath(qr_path)
